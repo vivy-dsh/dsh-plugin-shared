@@ -17,7 +17,50 @@ function equalToken(a, b) {
   const right = Buffer.from(String(b ?? ''))
   return left.length > 0 && left.length === right.length && timingSafeEqual(left, right)
 }
+/**
+ * 原样（非 JSON）响应的标记。组件要吐音频这类字节时用它，而不是自己写 header。
+ *
+ * 为什么要这个口子：这条通道原先恒写 `application/json`，于是「把一段声音交给
+ * 另一个进程」只能靠 base64 塞进 JSON——请求体上限 512KiB、还要多付 33% 膨胀，
+ * 一段十秒的 24k 单声道 WAV 就已经塞不下了。字节走字节，语义走语义。
+ */
+const RAW_MARKER = '__componentRaw'
+const HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/
+
+/** 请求头里不允许出现的：能改浏览器状态的那些。内部通道不该有能力种 cookie。 */
+const FORBIDDEN_HEADERS = new Set(['set-cookie', 'set-cookie2'])
+
+/**
+ * 包一个非 JSON 响应。
+ *
+ * @param {Uint8Array|string} body  字节（或文本，按 UTF-8 编码）
+ * @param {{status?: number, headers?: Record<string, string>}} [options]
+ */
+export function rawResponse(body, { status = 200, headers = {} } = {}) {
+  if (!(body instanceof Uint8Array) && typeof body !== 'string') throw new Error('Raw component response must be bytes or a string')
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw new Error('Raw component response needs an HTTP status code')
+  if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) throw new Error('Raw component response headers must be an object')
+  const bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+  const normalized = {}
+  for (const [key, value] of Object.entries(headers)) {
+    const name = String(key).toLowerCase()
+    if (!HEADER_NAME.test(name)) throw new Error(`Raw component response header name is invalid: ${name}`)
+    if (FORBIDDEN_HEADERS.has(name)) throw new Error(`Raw component responses may not set ${name}`)
+    if (typeof value !== 'string' || /[\r\n]/.test(value)) throw new Error(`Raw component response header ${name} must be a single-line string`)
+    normalized[name] = value
+  }
+  // 长度由我们算：调用方少写一个 header 不该让响应一直挂在那等 close。
+  if (normalized['content-length'] === undefined) normalized['content-length'] = String(bytes.length)
+  if (normalized['cache-control'] === undefined) normalized['cache-control'] = 'no-store'
+  return { [RAW_MARKER]: true, status, headers: normalized, body: bytes }
+}
+
 function send(res, status, body) {
+  if (body !== null && typeof body === 'object' && body[RAW_MARKER] === true) {
+    res.writeHead(body.status, body.headers)
+    res.end(body.body)
+    return
+  }
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   res.end(JSON.stringify(body))
 }
@@ -69,8 +112,15 @@ export function registerComponentInternal(ctx, { home, name, handle }) {
   }
 }
 
-/** A disconnected or disabled component fails explicitly; no fallback writes to legacy data. */
-export async function callComponent({ home, name, path, body, fetchImpl = fetch, timeoutMs = 65000 }) {
+/** 一次内部调用最远能读回多少字节：够一段几分钟的音频，又不会把调用方拖死。 */
+const RAW_RESPONSE_MAX_BYTES = 20 * 1024 * 1024
+
+/**
+ * 发现 + 认证 + 发请求。`callComponent` 与 `callComponentRaw` 共用这一段，
+ * 免得两套鉴权各写一遍、迟早对不上。
+ * @returns {Promise<Response>}
+ */
+async function openComponent({ home, name, path, body, fetchImpl = fetch, timeoutMs = 65000 }) {
   validName(name)
   if (!home || !isAbsolute(home) || !/^\/[a-z0-9/-]+$/.test(String(path))) throw new Error('Invalid component request')
   let discovery
@@ -89,12 +139,61 @@ export async function callComponent({ home, name, path, body, fetchImpl = fetch,
     })
   } catch { if (longRefresh && signal.aborted) throw new Error('B站记忆刷新等待超时；后台任务可能仍在运行，请稍后查看记忆状态')
     throw new Error(`${name} component is unavailable`) }
+  return response
+}
+
+/** 把错误信封（`{ok:false,code,error,hint}`）装配成带 code 的 Error。 */
+function componentError(data, name, fallbackCode = 'COMPONENT_REQUEST_FAILED') {
+  const error = new Error(data?.error || `${name} component request failed`)
+  error.code = data?.code || fallbackCode
+  if (typeof data?.hint === 'string') error.hint = data.hint
+  return error
+}
+
+/** 有上限地读完响应体：流式读，超了立刻取消，不把整段读进内存再判断。 */
+async function readBoundedBody(response, maxBytes) {
+  const rawLength = response.headers.get('content-length')
+  if (rawLength && /^\d+$/.test(rawLength) && BigInt(rawLength) > BigInt(maxBytes)) throw new Error('Component response is too large')
+  if (!response.body) return Buffer.alloc(0)
+  const reader = response.body.getReader()
+  const chunks = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > maxBytes) {
+        try { void reader.cancel().catch(() => {}) } catch {}
+        throw new Error('Component response is too large')
+      }
+      chunks.push(Buffer.from(value))
+    }
+  } finally { reader.releaseLock() }
+  return Buffer.concat(chunks, size)
+}
+
+/** A disconnected or disabled component fails explicitly; no fallback writes to legacy data. */
+export async function callComponent(request) {
+  const response = await openComponent(request)
   const data = await response.json()
-  if (!response.ok || data.ok === false) {
-    const error = new Error(data.error || `${name} component request failed`)
-    error.code = data.code || 'COMPONENT_REQUEST_FAILED'
-    if (typeof data.hint === 'string') error.hint = data.hint
-    throw error
-  }
+  if (!response.ok || data.ok === false) throw componentError(data, request.name)
   return data
+}
+
+/**
+ * 同上，但按字节回。给「组件要把音频交给别人」这类场景用。
+ *
+ * 失败时仍然按 JSON 解析错误信封——只有成功响应的 body 才是字节。
+ * @returns {Promise<{status:number, headers:Headers, bytes:Buffer}>}
+ */
+export async function callComponentRaw(request) {
+  const response = await openComponent(request)
+  if (!response.ok) {
+    // 错误路径必须是 JSON；对端真吐了个非 JSON 的错，也别让 JSON.parse 的语法错误盖掉状态码。
+    const data = await response.json().catch(() => null)
+    throw componentError(data, request.name, `COMPONENT_HTTP_${response.status}`)
+  }
+  const bytes = await readBoundedBody(response, RAW_RESPONSE_MAX_BYTES)
+  return { status: response.status, headers: response.headers, bytes }
 }

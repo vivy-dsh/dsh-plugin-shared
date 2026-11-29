@@ -34,3 +34,25 @@ export interface ComponentCallRequest {
  * error.
  */
 export declare function callComponent<T = any>(request: ComponentCallRequest): Promise<T>
+
+/** A non-JSON component response: bytes plus the headers that describe them. */
+export interface RawComponentResponse {
+  status: number
+  headers: Headers
+  bytes: Buffer
+}
+
+/**
+ * Wrap a component reply that must go out as bytes instead of JSON.
+ * Rejects cookies, fills in `content-length`, defaults `cache-control` to `no-store`.
+ */
+export declare function rawResponse(
+  body: Uint8Array | string,
+  options?: { status?: number; headers?: Record<string, string> },
+): unknown
+
+/**
+ * Like `callComponent`, but reads the success body as bytes. A failing response
+ * is still parsed as the usual JSON error envelope.
+ */
+export declare function callComponentRaw(request: ComponentCallRequest): Promise<RawComponentResponse>
