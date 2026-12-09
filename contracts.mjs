@@ -21,6 +21,18 @@ const text = (value, field) => {
   return value.trim()
 }
 
+/**
+ * Normalise a provenance record.
+ *
+ * `at` defaults to "now" when omitted, which makes this function NON-idempotent: calling it
+ * twice on a record without `at` yields two different timestamps. That is fine for the paths
+ * that use it (each normalises once and then carries the result), but it must never be called
+ * twice on the same source when the result feeds a digest — do that and the same content
+ * produces two digests. Pass an explicit `at` wherever the value is compared or hashed.
+ *
+ * @param input - `{ source, at?, externalId?, actor?, note? }`.
+ * @returns a normalised copy with `at` as an ISO string.
+ */
 export function normalizeProvenance(input = {}) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new ContractError('PROVENANCE_INVALID', 'provenance must be an object')

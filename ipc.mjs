@@ -2,9 +2,16 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
-const names = new Set(['memory', 'voice', 'asr', 'mempalace', 'surfcore-adapter', 'evolution', 'laputa', 'harness'])
+/* `surfchannel` 是通道层自己的组件名（2026-12-08 起）。
+   `surfcore-adapter` 保留在名单里直到它退役：名单里有、但没人注册的名字不会造成任何行为，
+   而提前删掉会让仍在跑旧版本的那一侧在启动时炸在「Unknown component」上。 */
+const names = new Set(['memory', 'voice', 'asr', 'mempalace', 'surfcore-adapter', 'surfchannel', 'evolution', 'laputa', 'harness'])
 /** Domain error codes stay readable to the caller, but only for the component that owns the prefix. */
-const errorCodes = { memory: /^(?:MEMORY_|SUBJECT_|ACTMEM_)/, asr: /^ASR_/, mempalace: /^MEMPALACE_/, 'surfcore-adapter': /^SURFCORE_ADAPTER_/, evolution: /^EVOLUTION_/, laputa: /^(?:LAPUTA_|PERSONA_)/, harness: /^(?:HARNESS_|SKILL_)/ }
+// A component missing from this table has its domain codes rewritten to
+// COMPONENT_REQUEST_FAILED. `voice` is deliberately absent: its IPC surface (`internal.mjs`)
+// answers with plain messages and emits no domain codes, so anything VOICE_*-shaped arriving
+// here did not come from that handler. Its HTTP surface has its own codes and its own mapper.
+const errorCodes = { memory: /^(?:MEMORY_|SUBJECT_|ACTMEM_)/, asr: /^ASR_/, mempalace: /^MEMPALACE_/, 'surfcore-adapter': /^SURFCORE_ADAPTER_/, surfchannel: /^SURFCHANNEL_/, evolution: /^EVOLUTION_/, laputa: /^(?:LAPUTA_|PERSONA_)/, harness: /^(?:HARNESS_|SKILL_)/ }
 function validName(name) { if (!names.has(name)) throw new Error('Unknown component'); return name }
 function loopback(input) {
   let url
@@ -98,7 +105,12 @@ export function registerComponentInternal(ctx, { home, name, handle }) {
       return send(res, 200, await handle({ method: req.method, path: url.pathname.slice(prefix.length), query: url.searchParams, body }))
     } catch (error) {
       const known = errorCodes[name]?.test(String(error?.code ?? ''))
-      return fail(400, known ? error.code : 'COMPONENT_REQUEST_FAILED', String(error?.message ?? error), error?.hint)
+      const code = known ? error.code : 'COMPONENT_REQUEST_FAILED'
+      // An upstream/dependency fault is not the caller's fault: answer 5xx so the caller retries
+      // instead of rewriting a request that was fine. `error.status` wins when the thrower set one.
+      const upstream = /_(?:UNAVAILABLE|NETWORK|TIMEOUT|HTTP|CREATE_FAILED|MISMATCH)$/.test(code)
+      const status = typeof error?.status === 'number' ? error.status : upstream ? 503 : 400
+      return fail(status, code, String(error?.message ?? error), error?.hint)
     }
   } })
   try {

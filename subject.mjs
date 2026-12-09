@@ -3,7 +3,10 @@ import { isSubjectId } from './contracts.mjs'
 /** No trustworthy subject identity is available; callers must fail closed instead of inventing one. */
 export class SubjectUnavailableError extends Error {
   constructor(message = '无法确定本安装的 subject', hint = '确认 dsh-superagent 已启动并完成主体初始化，然后重试') {
-    super(message)
+    // The hint is part of the message as well as a property: the model's tool path renders only
+    // `Error: ${message}`, so a hint kept solely as a field never reaches the caller that needs
+    // it. The property stays for HTTP/IPC consumers, which do render structured fields.
+    super(hint ? `${message}（${hint}）` : message)
     this.name = 'SubjectUnavailableError'
     this.code = 'SUBJECT_UNAVAILABLE'
     this.hint = hint
