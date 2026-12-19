@@ -14,6 +14,7 @@
 | `paths.mjs` | 项目本地 DSH home 是组件唯一可用的默认根 | `projectHome`、`resolveComponentPath`、`prepareStateDir` |
 | `subject.mjs` | 主体解析；拿不到可信身份时**失败关闭**，不凭空造一个 | `resolveSubject`、`subjectFromEnv` |
 | `qq-feed.mjs` | 用有界行缓冲异步扫描一对固定的消息流文件 | `scanQqFeedSnapshot` |
+| `developer-mode.mjs` | 陪伴/开发者模式的唯一持久状态；缺省/损坏=关 | `DEVELOPER_MODE_FILE`、`developerModePath`、`readDeveloperMode`、`writeDeveloperMode` |
 
 使用方：`dsh-local-memory`、`dsh-mempalace`（主体语义另见 `dsh-evolution`、`dsh-laputa`）。
 

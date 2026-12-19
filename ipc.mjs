@@ -2,16 +2,14 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
-/* `surfchannel` 是通道层自己的组件名（2026-12-08 起）。
-   `surfcore-adapter` 保留在名单里直到它退役：名单里有、但没人注册的名字不会造成任何行为，
-   而提前删掉会让仍在跑旧版本的那一侧在启动时炸在「Unknown component」上。 */
-const names = new Set(['memory', 'voice', 'asr', 'mempalace', 'surfcore-adapter', 'surfchannel', 'evolution', 'laputa', 'harness'])
+/* `surfchannel` 是通道层自己的组件名（2026-12-08 起）；旧的 `surfcore-adapter` 已于 2026-12-13 退役。 */
+const names = new Set(['memory', 'voice', 'asr', 'mempalace', 'surfchannel', 'evolution', 'laputa', 'harness'])
 /** Domain error codes stay readable to the caller, but only for the component that owns the prefix. */
 // A component missing from this table has its domain codes rewritten to
 // COMPONENT_REQUEST_FAILED. `voice` is deliberately absent: its IPC surface (`internal.mjs`)
 // answers with plain messages and emits no domain codes, so anything VOICE_*-shaped arriving
 // here did not come from that handler. Its HTTP surface has its own codes and its own mapper.
-const errorCodes = { memory: /^(?:MEMORY_|SUBJECT_|ACTMEM_)/, asr: /^ASR_/, mempalace: /^MEMPALACE_/, 'surfcore-adapter': /^SURFCORE_ADAPTER_/, surfchannel: /^SURFCHANNEL_/, evolution: /^EVOLUTION_/, laputa: /^(?:LAPUTA_|PERSONA_)/, harness: /^(?:HARNESS_|SKILL_)/ }
+const errorCodes = { memory: /^(?:MEMORY_|SUBJECT_|ACTMEM_)/, asr: /^ASR_/, mempalace: /^MEMPALACE_/, surfchannel: /^SURFCHANNEL_/, evolution: /^EVOLUTION_/, laputa: /^(?:LAPUTA_|PERSONA_)/, harness: /^(?:HARNESS_|SKILL_)/ }
 function validName(name) { if (!names.has(name)) throw new Error('Unknown component'); return name }
 function loopback(input) {
   let url
