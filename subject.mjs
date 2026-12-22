@@ -1,4 +1,5 @@
 import { isSubjectId } from './contracts.mjs'
+import { internalAuthHeaders } from './internal-auth.mjs'
 
 /** No trustworthy subject identity is available; callers must fail closed instead of inventing one. */
 export class SubjectUnavailableError extends Error {
@@ -39,7 +40,7 @@ export async function resolveSubject({ env = process.env, webServer = null, fetc
     if (attempt) await new Promise(waited => setTimeout(waited, delayMs))
     try {
       const response = await fetchImpl(`http://127.0.0.1:${port}/orchestrator/api/subject`, {
-        headers: { 'x-orchestrator-request': '1' },
+        headers: { 'x-orchestrator-request': '1', ...internalAuthHeaders(env) },
         signal: AbortSignal.timeout(timeoutMs),
       })
       if (!response.ok) throw new Error(`Superagent 主体 API 返回 HTTP ${response.status}`)
